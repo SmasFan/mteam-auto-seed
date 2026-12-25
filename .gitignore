@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.env
+*.log
+*.pyc
+state.json
+monitor_state.json
+m-team-free-picks.csv
+torrents/
+*.bak-*
+AGENTS.md
