@@ -9,3 +9,5 @@ m-team-free-picks.csv
 torrents/
 *.bak-*
 AGENTS.md
+/launchd/local/
+/.configure-*/

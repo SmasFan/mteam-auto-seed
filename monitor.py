@@ -7,7 +7,7 @@
    - 上传速度 < 1 MiB/s 连续 2 次(≈10 分钟)  -> 触发 auto_seed.py
    - 或 15 分钟没有任何上传增长             -> 触发 auto_seed.py
    - 触发冷却 20 分钟
-2) 过气种子清理（只看 mteam-free「纯上传」目录，绝不碰收藏种子）:
+2) 过气种子清理（只看配置的纯上传目录）:
    - 常规: 已完成/卡死 + upspeed==0 + num_leechs==0，连续 3 次(≈15分钟) -> 删
    - 磁盘不足(free < 50 GiB): 立即删「num_leechs<=1 且 upspeed==0」的，直到 free >= 80 GiB
 """
@@ -111,7 +111,7 @@ def main():
     log('W 盘剩余 %.1f GiB' % free_gb)
 
     t = A.qbt_get(cookie, '/api/v2/torrents/info') or []
-    mt = [x for x in t if 'mteam-free' in (x.get('save_path') or '')]
+    mt = [x for x in t if A.in_seed_directory(x.get('save_path'))]
     ast = A.load_state()
     counts = s.setdefault('stale_counts', {})
     deleted = set()
@@ -198,7 +198,7 @@ def main():
                 np[x['hash']] = time.time()
             log('夜间静音: 暂停 %d 个未完成下载' % len(pending))
     if not night and np and not dry:
-        byhash = {x['hash']: x for x in t}
+        byhash = {x['hash']: x for x in mt if x['hash'] not in deleted}
         resume = []
         for h in list(np):
             if h not in byhash:

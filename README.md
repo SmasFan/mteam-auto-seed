@@ -1,65 +1,91 @@
 # mteam-auto-seed
 
-M-Team 自动做种项目。Mac 负责选种、巡检和定时调度；qBittorrent 仍运行在 Windows，
-数据仍保存在 Windows 的 `W:/mteam-free`。
+在 Mac 上筛选 M-Team 的 FREE 种子，通过 WebUI 加入 Windows 上的 qBittorrent。Mac 负责定时运行，Windows 保存下载数据，WSL 提供 SSH 隧道和磁盘余量查询。
 
-## 组件
+> **启用巡检前，请为自动任务留出单独的目录。** 巡检会删除符合清理条件的任务及其数据文件，包括手动加入该目录的任务。请勿将收藏或需要长期保种的文件放进去。请遵守站点规则，仅下载和分享有权使用的内容。
 
-- `auto_seed.py`：每 3 小时搜索 FREE 种子，按做种竞争度评分，下载 `.torrent` 并通过 qBittorrent WebUI 加入 Windows 上的下载器。
-- `monitor.py`：每 5 分钟巡检上传速度、折扣和过气任务；只清理 `save_path` 包含 `mteam-free` 的纯上传任务。
-- `state.json` / `monitor_state.json`：冷启动与巡检状态，已从 WSL 迁入。
-- `m-team-free-picks.csv`：当前 `mteam-free` 任务清单，已从 WSL 迁入。
-- `torrents/`：自动下载的 `.torrent` 文件，已从 WSL 迁入。
-- `launchd/`：Mac 的 SSH 隧道、巡检与补种 LaunchAgent 模板。
+## 开始前
 
-## 连接方式
-
-Mac 上的脚本默认访问 `http://127.0.0.1:9876`。该端口由 LaunchAgent
-`com.smas.mteam-auto-seed.tunnel` 通过 SSH 转发到 WSL 的 `127.0.0.1:9876`，
-再由 WSL 的镜像网络访问 Windows 上运行中的 qBittorrent WebUI。
-
-同一隧道还把 Mac `127.0.0.1:9877` 转发到 WSL 的 SSH 端口；W 盘余量通过这条
-本地回环连接执行 `df -Pk /mnt/w` 查询，避免后台 Python 被 macOS 本地网络权限拦截。
-自动做种和清理涉及的文件内容操作
-都由 Windows qBittorrent 完成，Mac 不保存做种数据副本。
-
-## 配置
-
-复制 `.env.example` 为 `.env`，填写本地凭据；`.env` 已被 `.gitignore` 排除。
-脚本启动时会自动读取 `.env`，环境变量也可覆盖它：
-
-- `MTEAM_API_KEY`、`QBT_URL`、`QBT_USER`、`QBT_PASS`
-- `MTEAM_SAVEPATH`（默认 `W:/mteam-free`）
-- `MTEAM_TORRENT_DIR`、`MTEAM_CSV`
-- `MTEAM_WSL_SSH_HOST`（默认 `127.0.0.1`）、`MTEAM_WSL_SSH_PORT`（默认 `9877`）、`MTEAM_SSH_KEY`、`MTEAM_W_PATH`
-
-## 运行与验证
+- Mac 需要 Python 3.10 或更新版本、Git、SSH 和 curl。脚本只用 Python 标准库。
+- 准备自己的 M-Team API Key 和 qBittorrent WebUI 用户名、密码。建议使用支持 `/api/v2/torrents/stop` 和 `start` 的 qBittorrent 5.x。
+- Mac 能用 SSH 密钥登录 WSL 的 22 端口。首次登录时核对并接受主机指纹。后台任务需要能无交互登录。
+- 在 WSL 中确认能从回环地址访问 Windows WebUI，且数据盘已正确挂载。示例使用 WebUI 端口 9876 和 W 盘，请换成实际值。
 
 ```bash
-python3 -m py_compile auto_seed.py monitor.py
+# 在 WSL 运行
+curl -I http://127.0.0.1:9876/
+df -Pk /mnt/w
+```
+
+确认 df 输出对应 Windows 数据盘。Mac 上的 9876 和 9877 端口需空闲，分别用于转发 WebUI 和 WSL SSH。无需把 WebUI 暴露到公网。
+
+## 首次配置
+
+在 Mac 上执行以下命令。请选择长期保留的位置，定时任务会记录项目和 Python 的绝对路径。
+
+```bash
+git clone https://github.com/SmasFan/mteam-auto-seed.git
+cd mteam-auto-seed
+python3 configure.py
+python3 configure.py --check
+```
+
+按提示填写凭据、WSL 地址与用户、SSH 私钥路径、WebUI 端口和数据盘。比如选择 D 盘，对应的下载目录是 `D:/mteam-free`，WSL 挂载点是 `/mnt/d`。
+
+向导隐藏凭据输入，生成仅当前用户可读写的 `.env` 和 `launchd/local/` 下的三份 plist。离线检查验证向导生成的文件、权限和模板一致性，不连接外部服务。配置完成后需要自行启动隧道并试运行。
+
+已有手写 `.env` 的用户可以继续沿用原部署。向导不会覆盖现有文件。需要重新配置时，先停用任务，将 `.env` 和 `launchd/local/` 移到仓库外的私密备份目录，再重新运行向导和安装步骤。
+
+## 先试运行
+
+以下命令适用于首次安装。若已有同名任务，请先按下文停用旧任务，保留原配置和状态文件。
+
+```bash
+mkdir -p ~/Library/LaunchAgents
+cp -n launchd/local/*.plist ~/Library/LaunchAgents/
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.smas.mteam-auto-seed.tunnel.plist
+```
+
+等待 SSH 连通后，在项目目录执行：
+
+```bash
 python3 auto_seed.py --dry-run --force
 python3 monitor.py --dry
 ```
 
-LaunchAgent 安装在 `~/Library/LaunchAgents/`：
+第一条查询候选种子和磁盘余量，第二条验证 qBittorrent 登录并预览巡检。两条都会写本地日志，不会添加、暂停或删除任务。请检查输出中有无搜索错误、磁盘余量是否正确、预览删除的任务是否都属于专用目录。没有匹配的 FREE 种子时，候选池可以为空。
+
+## 启用与停用
+
+确认预览无误后再执行。**monitor 加载时会立即运行一次真实巡检。**
 
 ```bash
-for file in launchd/*.plist.example; do
-  cp "$file" "$HOME/Library/LaunchAgents/$(basename "$file" .example)"
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.smas.mteam-auto-seed.monitor.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.smas.mteam-auto-seed.seed.plist
+launchctl list | grep mteam-auto-seed
+```
+
+| 任务 | 运行方式 |
+| --- | --- |
+| tunnel | 登录后维持 SSH 隧道，断线自动重连 |
+| seed | 每 3 小时筛选一次，每次最多添加 3 个，单个不超过 8 GiB，保留 50 GiB 空间 |
+| monitor | 每 5 分钟巡检，上传低迷时触发补种，清理折扣不足的未完成下载和符合条件的低活跃任务 |
+
+按 Mac 本地时间，23:00 至次日 08:00 暂停未完成下载，不自动新增下载。请保持 Mac 登录、Windows 和 WSL 在线。站点折扣可能随时变化，定时检查无法保证所有下载流量都被豁免。
+
+停用并移出自动启动目录，保留配置、日志和做种数据：
+
+```bash
+for job in monitor seed tunnel; do
+  label="com.smas.mteam-auto-seed.$job"
+  launchctl bootout "gui/$(id -u)/$label"
+  mv "$HOME/Library/LaunchAgents/$label.plist" "$HOME/Library/LaunchAgents/$label.plist.disabled.$(date +%s)"
 done
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.smas.mteam-auto-seed.tunnel.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.smas.mteam-auto-seed.monitor.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.smas.mteam-auto-seed.seed.plist
 ```
 
-复制后编辑这些 plist，替换 `REPLACE_PROJECT_DIR`、`REPLACE_PYTHON`、
-`REPLACE_WSL_USER`、`REPLACE_WSL_HOST` 和 `REPLACE_SSH_KEY`。
+## 排查问题
 
-查看状态与日志：
-
-```bash
-launchctl print gui/$(id -u)/com.smas.mteam-auto-seed.tunnel
-launchctl print gui/$(id -u)/com.smas.mteam-auto-seed.monitor
-launchctl print gui/$(id -u)/com.smas.mteam-auto-seed.seed
-tail -f run.log monitor.log tunnel.log
-```
+- 隧道未连通时查看 `tunnel.log`，检查端口冲突、WSL 地址、主机指纹和密钥权限。
+- WebUI 登录失败时先在 Mac 打开 `http://127.0.0.1:9876/` 验证账号。磁盘余量异常时复查 WSL 挂载点。
+- 选种与巡检记录在 `run.log`、`monitor.log`，后台异常见 `cron.log`、`monitor_cron.log`。日志可能包含资源名和个人路径，反馈问题前请脱敏。
+- 高级配置见 [.env.example](.env.example)。系统环境变量优先于 `.env`。请勿提交真实凭据、生成的 plist、运行状态、CSV、日志或种子文件。

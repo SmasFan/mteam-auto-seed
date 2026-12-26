@@ -12,9 +12,13 @@ m-team 自动挑「最适合做上传」的 FREE 种子并加入 qBittorrent。
   - 磁盘剩余空间 < 50 GiB 时停止添加
 """
 import json, os, re, subprocess, sys, time, urllib.request, urllib.parse, urllib.error, datetime, hashlib, http.client, ssl, socket
+import ntpath
+
+BASE = os.path.dirname(os.path.abspath(__file__))
 
 # Local secrets live in .env; do not commit credentials.
-def _load_env(path='.env'):
+def _load_env():
+    path = os.path.join(BASE, '.env')
     if not os.path.exists(path):
         return
     with open(path, encoding='utf-8') as f:
@@ -28,7 +32,6 @@ _load_env()
 KEY = os.environ.get('MTEAM_API_KEY')
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0')
-BASE = os.path.dirname(os.path.abspath(__file__))
 TDIR = os.environ.get('MTEAM_TORRENT_DIR', os.path.join(BASE, 'torrents'))
 CSV = os.environ.get('MTEAM_CSV', os.path.join(BASE, 'm-team-free-picks.csv'))
 STATE = os.path.join(BASE, 'state.json')
@@ -201,14 +204,29 @@ def mt_token(tid):
 
 # ---------- qBittorrent WebUI ----------
 def qbt_login():
-    out = subprocess.run(['curl', '-s', '-i', '-X', 'POST',
-        '-d', f'username={QBT_USER}&password={QBT_PASS}',
+    if not QBT_USER or not QBT_PASS:
+        raise RuntimeError('qBittorrent login requires QBT_USER and QBT_PASS')
+    form = urllib.parse.urlencode({'username': QBT_USER, 'password': QBT_PASS})
+    result = subprocess.run(['curl', '--disable', '--silent', '--fail', '--dump-header', '-',
+        '--output', os.devnull, '--data-binary', '@-',
         '-H', f'Referer: {QBT}/', f'{QBT}/api/v2/auth/login'],
-        capture_output=True, text=True).stdout
-    m = re.search(r'set-cookie:\s*(QBT_SID_\d+=[^;]+)', out, re.I)
-    if not m:
-        raise RuntimeError('qBittorrent login failed: ' + out[:200])
+        input=form, capture_output=True, text=True)
+    m = re.search(r'^set-cookie:[ \t]*((?:SID|QBT_SID_\d+)=[^;\s]+)',
+                  result.stdout, re.I | re.M)
+    if result.returncode or not m:
+        raise RuntimeError('qBittorrent login failed')
     return m.group(1)
+
+
+def in_seed_directory(save_path):
+    if not save_path or not SAVEPATH:
+        return False
+    directory = ntpath.normcase(ntpath.normpath(SAVEPATH))
+    drive, tail = ntpath.splitdrive(directory)
+    if not drive or not tail.startswith('\\') or ntpath.basename(tail) != 'mteam-free':
+        return False
+    path = ntpath.normcase(ntpath.normpath(save_path))
+    return path == directory
 
 def qbt_get(cookie, path):
     out = subprocess.run(['curl', '-s', '-b', cookie, '-H', f'Referer: {QBT}/', QBT + path],
@@ -221,6 +239,8 @@ def qbt_post(cookie, path, data):
     return out
 
 def qbt_add(cookie, torrent_path):
+    if not in_seed_directory(SAVEPATH):
+        raise RuntimeError('MTEAM_SAVEPATH must be an absolute Windows path ending in mteam-free')
     out = subprocess.run(['curl', '-s', '-b', cookie, '-H', f'Referer: {QBT}/',
         '-F', f'torrents=@{torrent_path};type=application/x-bittorrent',
         '-F', f'savepath={SAVEPATH}', '-F', 'autoTMM=false', '-F', 'root_folder=false',
@@ -280,7 +300,7 @@ def update_csv(st, cookie):
         t = qbt_get(cookie, '/api/v2/torrents/info') or []
     except Exception:
         t = []
-    mt = [x for x in t if 'mteam-free' in (x.get('save_path') or '')]
+    mt = [x for x in t if in_seed_directory(x.get('save_path'))]
     import csv
     with open(CSV, 'w', newline='', encoding='utf-8-sig') as f:
         w = csv.writer(f)
